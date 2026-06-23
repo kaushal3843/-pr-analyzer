@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
@@ -35,54 +35,76 @@ def github_callback(
     db: Session = Depends(get_db)
 ):
 
-    # Exchange GitHub code for access token
-    token_response = exchange_code_for_token(code)
+    try:
 
-    access_token = token_response.get("access_token")
-
-    if not access_token:
-        return {
-            "error": "Failed to get access token",
-            "response": token_response
-        }
-
-    # Get GitHub user
-    github_user = get_github_user(access_token)
-
-    # Check if user exists
-    user = get_user_by_github_id(
-        db,
-        github_user["id"]
-    )
-
-    # Create user if not found
-    if not user:
-        user = create_user(
-            db,
-            github_user
+        token_response = exchange_code_for_token(
+            code
         )
-    user.github_access_token = access_token
 
-    db.commit()
+        access_token = token_response.get(
+            "access_token"
+        )
 
-    db.refresh(user)
-    # Generate JWT
-    jwt_token = create_access_token(
-        str(user.id)
-    )
+        if not access_token:
+            raise HTTPException(
+                status_code=400,
+                detail="Failed to get GitHub access token"
+            )
 
-    return {
-        "message": "Login Successful",
-        "access_token": jwt_token,
-        "token_type": "bearer",
-        "user": {
-            "id": str(user.id),
-            "github_id": user.github_id,
-            "username": user.username,
-            "email": user.email,
-            "avatar_url": user.avatar_url
+        github_user = get_github_user(
+            access_token
+        )
+
+        if "id" not in github_user:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid GitHub user response"
+            )
+
+        user = get_user_by_github_id(
+            db,
+            github_user["id"]
+        )
+
+        if not user:
+            user = create_user(
+                db,
+                github_user
+            )
+
+        user.github_access_token = access_token
+
+        db.commit()
+        db.refresh(user)
+
+        jwt_token = create_access_token(
+            str(user.id)
+        )
+
+        return {
+            "message": "Login Successful",
+            "access_token": jwt_token,
+            "token_type": "bearer",
+            "user": {
+                "id": str(user.id),
+                "github_id": user.github_id,
+                "username": user.username,
+                "email": user.email,
+                "avatar_url": user.avatar_url
+            }
         }
-    }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Authentication failed: {str(e)}"
+        )
 
 
 @router.get("/me")

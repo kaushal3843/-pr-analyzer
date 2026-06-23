@@ -18,13 +18,17 @@ class User(Base):
 
 
 class Analysis(Base):
+
     __tablename__ = "analyses"
 
     id = Column(UUID(as_uuid=True), primary_key=True)
 
     user_id = Column(
+
         UUID(as_uuid=True),
+
         ForeignKey("users.id")
+
     )
 
     repo_name = Column(String)
@@ -35,13 +39,19 @@ class Analysis(Base):
 
     summary = Column(Text)
 
-    review_report = Column(Text)
-
     security_report = Column(Text)
 
     test_report = Column(Text)
 
+    review_report = Column(Text)
+
     risk_score = Column(Integer)
+
+    # ADD THESE
+
+    status = Column(String, default="PENDING")
+
+    error_message = Column(Text, nullable=True)
 
     created_at = Column(TIMESTAMP)
 

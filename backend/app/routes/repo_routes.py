@@ -9,7 +9,8 @@ from app.auth.dependencies import get_current_user
 from app.services.github_service import (
     get_user_repositories,
     get_repository_pull_requests,
-    get_pull_request_files
+    get_pull_request_files,
+    get_repository_tree
 )
 
 router = APIRouter()
@@ -110,3 +111,46 @@ def get_pr_files(
     )
 
     return files
+
+
+@router.get("/repos/{owner}/{repo}/tree")
+
+def get_repo_tree(
+
+    owner: str,
+
+    repo: str,
+
+    current_user=Depends(get_current_user),
+
+    db: Session = Depends(get_db)
+
+):
+
+    user = db.query(User).filter(
+
+        User.id == current_user["sub"]
+
+    ).first()
+
+    if not user:
+
+        raise HTTPException(
+
+            status_code=404,
+
+            detail="User not found"
+
+        )
+
+    tree = get_repository_tree(
+
+        user.github_access_token,
+
+        owner,
+
+        repo
+
+    )
+
+    return tree
