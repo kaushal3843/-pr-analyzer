@@ -81,18 +81,9 @@ def github_callback(
             str(user.id)
         )
 
-        return {
-            "message": "Login Successful",
-            "access_token": jwt_token,
-            "token_type": "bearer",
-            "user": {
-                "id": str(user.id),
-                "github_id": user.github_id,
-                "username": user.username,
-                "email": user.email,
-                "avatar_url": user.avatar_url
-            }
-        }
+        return RedirectResponse(
+            url=f"http://localhost:5173/auth/callback?token={jwt_token}"
+        )
 
     except HTTPException:
         raise
