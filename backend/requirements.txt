@@ -33,3 +33,4 @@ greenlet
 tenacity
 
 loguru
+langgraph

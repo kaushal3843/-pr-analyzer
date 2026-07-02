@@ -6,7 +6,6 @@ from datetime import datetime
 
 from app.database.database import get_db
 from app.database.models import User, Analysis
-from app.services.context_builder import build_pr_context
 from app.auth.dependencies import get_current_user
 from app.schemas.review_schema import ReviewRequest
 
@@ -14,13 +13,7 @@ from app.services.github_service import (
     get_pull_request_files
 )
 
-from app.services.ai_service import (
-    analyze_pr
-)
-
-from app.utils.review_parser import (
-    parse_review
-)
+from app.graphs.review_graph import review_graph
 
 router = APIRouter()
 
@@ -93,47 +86,29 @@ def review_pr(
 
     try:
 
-        context = build_pr_context(
-            request.owner,
-            request.repo,
-            request.pull_number,
-            user.github_access_token
-        )
+        inputs = {
+            "owner": request.owner,
+            "repo": request.repo,
+            "pull_number": request.pull_number,
+            "context": "",
+            "summary": "",
+            "security": "",
+            "potential_bugs": "",
+            "testing": "",
+            "high_risk_changes": "",
+            "risk_score": 5,
+            "analysis_id": str(analysis.id)
+        }
 
-        print("\n=== PR CONTEXT ===")
-        print(context[:5000])
-        print("\n==================")
-
-        review = analyze_pr(
-            context
-        )
-
-        parsed_review = parse_review(
-            review
-        )
-
-        analysis.summary = parsed_review["summary"]
-
-        analysis.review_report = review
-
-        analysis.security_report = parsed_review["security"]
-
-        analysis.test_report = parsed_review["testing"]
-
-        analysis.risk_score = parsed_review["risk_score"]
-
-        analysis.status = "COMPLETED"
-
-        db.commit()
+        # Invoke the LangGraph workflow
+        result = review_graph.invoke(inputs)
 
         db.refresh(analysis)
 
     except Exception as e:
 
         analysis.status = "FAILED"
-
         analysis.error_message = str(e)
-
         db.commit()
 
         raise HTTPException(
@@ -148,8 +123,8 @@ def review_pr(
         "repository": request.repo,
         "files_analyzed": len(files),
 
-        "summary": parsed_review["summary"],
-        "security": parsed_review["security"],
-        "testing": parsed_review["testing"],
-        "risk_score": parsed_review["risk_score"]
+        "summary": result.get("summary", ""),
+        "security": result.get("security", ""),
+        "testing": result.get("testing", ""),
+        "risk_score": result.get("risk_score", 5)
     }

@@ -1,6 +1,133 @@
 import requests
 import base64
 import re
+import ast
+
+
+def extract_python_imports(code: str) -> list[dict]:
+    imports = []
+    try:
+        tree = ast.parse(code)
+    except Exception:
+        return []
+    
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append({
+                    "module": alias.name,
+                    "level": 0,
+                    "names": [],
+                    "raw": f"import {alias.name}"
+                })
+        elif isinstance(node, ast.ImportFrom):
+            names_str = ", ".join([alias.name for alias in node.names])
+            dots = "." * node.level
+            imports.append({
+                "module": node.module if node.module else "",
+                "level": node.level,
+                "names": [alias.name for alias in node.names],
+                "raw": f"from {dots}{node.module if node.module else ''} import {names_str}"
+            })
+    return imports
+
+
+def get_repo_root_names(owner, repo, token):
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json"
+    }
+    url = f"https://api.github.com/repos/{owner}/{repo}/contents/"
+    names = {repo, "app"}
+    try:
+        response = requests.get(url, headers=headers)
+        if response.status_code == 200:
+            items = response.json()
+            for item in items:
+                name = item.get("name")
+                if name:
+                    if name.endswith(".py"):
+                        names.add(name[:-3])
+                    else:
+                        names.add(name)
+    except Exception as e:
+        print(f"Error fetching repository root contents: {e}")
+    return names
+
+
+def resolve_python_import(current_file, imp, root_names, owner, repo, token, cache):
+    resolved_paths = []
+    level = imp["level"]
+    module = imp["module"]
+    names = imp["names"]
+    import_str = imp["raw"]
+
+    dir_parts = current_file.split("/")[:-1]
+
+    if level > 0:
+        resolved_dir_parts = list(dir_parts)
+        for _ in range(level - 1):
+            if resolved_dir_parts:
+                resolved_dir_parts.pop()
+        
+        module_parts = module.split(".") if module else []
+        base_parts = resolved_dir_parts + module_parts
+    else:
+        module_parts = module.split(".")
+        if not module_parts:
+            return []
+        
+        first_part = module_parts[0]
+        if first_part not in root_names:
+            return []
+            
+        base_parts = module_parts
+
+    def check_file_exists(path):
+        if path in cache:
+            return cache[path] is not None
+        
+        content = get_file_content(owner, repo, path, token)
+        if content:
+            cache[path] = content
+            return True
+        else:
+            cache[path] = None
+            return False
+
+    possible_paths = []
+
+    if base_parts:
+        base_path = "/".join(base_parts)
+        possible_paths.append(f"{base_path}.py")
+        possible_paths.append(f"{base_path}/__init__.py")
+
+    if base_parts and names:
+        for name in names:
+            sub_path = "/".join(base_parts + [name])
+            possible_paths.append(f"{sub_path}.py")
+            possible_paths.append(f"{sub_path}/__init__.py")
+
+    resolved_path = None
+    for path in possible_paths:
+        if check_file_exists(path):
+            resolved_path = path
+            break
+
+    print("CURRENT FILE:")
+    print(current_file)
+    print("\nIMPORT FOUND:")
+    print(import_str)
+    print("\nRESOLVED PATH:")
+    print(resolved_path if resolved_path else "None")
+    print("\nFILE FOUND:")
+    print("YES" if resolved_path else "NO")
+    print("----------------------------------------")
+
+    if resolved_path:
+        resolved_paths.append(resolved_path)
+
+    return resolved_paths
 
 
 def get_file_content(owner, repo, file_path, token):
@@ -227,6 +354,8 @@ def detect_risky_lines(patch):
 
 
 def build_pr_context(owner, repo, pr_number, token):
+    root_names = get_repo_root_names(owner, repo, token)
+    file_content_cache = {}
 
     files = get_changed_files(
         owner,
@@ -249,6 +378,8 @@ def build_pr_context(owner, repo, pr_number, token):
             filename,
             token
         )
+        if content:
+            file_content_cache[filename] = content
 
         imports = extract_imports(content)
 
@@ -262,53 +393,56 @@ def build_pr_context(owner, repo, pr_number, token):
 
         risky_lines = detect_risky_lines(patch)
 
-        local_imports = extract_local_imports(content)
-
-        ts_imports = extract_ts_imports(content)
-        print("\nTS IMPORTS FOUND:")
-        print(ts_imports)
         related_context = ""
         called_function_context = ""
         found_called_functions = set()
 
-        for imp in local_imports[:5]:
-
-            related_file = import_to_filepath(
-                imp
-            )
-
-            related_content = get_file_content(
-                owner,
-                repo,
-                related_file,
-                token
-            )
-
-            if related_content:
-
-                related_functions = extract_functions(
-                    related_content
+        if filename.endswith(".py"):
+            resolved_local_imports = []
+            parsed_imports = extract_python_imports(content)
+            for imp in parsed_imports:
+                paths = resolve_python_import(
+                    filename,
+                    imp,
+                    root_names,
+                    owner,
+                    repo,
+                    token,
+                    file_content_cache
                 )
+                for p in paths:
+                    if p not in resolved_local_imports:
+                        resolved_local_imports.append(p)
 
-                for function_name in calls:
+            for related_file in resolved_local_imports[:5]:
+                related_content = file_content_cache.get(related_file)
+                if not related_content:
+                    related_content = get_file_content(
+                        owner,
+                        repo,
+                        related_file,
+                        token
+                    )
+                    file_content_cache[related_file] = related_content
 
-                    found_definition = find_function_definition(
-                        related_content,
-                        function_name
+                if related_content:
+                    related_functions = extract_functions(
+                        related_content
                     )
 
-                    if (
-                        found_definition
-                        and (related_file, function_name) not in found_called_functions
-                    ):
-
-                        print("FUNCTION FOUND:", function_name)
-
-                        found_called_functions.add(
-                            (related_file, function_name)
+                    for function_name in calls:
+                        found_definition = find_function_definition(
+                            related_content,
+                            function_name
                         )
 
-                        called_function_context += f"""
+                        if found_definition:
+                            if (related_file, function_name) not in found_called_functions:
+                                print(f"FUNCTION FOUND:\n{function_name}\n")
+                                found_called_functions.add(
+                                    (related_file, function_name)
+                                )
+                                called_function_context += f"""
 
 FUNCTION FOUND:
 {function_name}
@@ -317,9 +451,12 @@ CODE:
 {found_definition}
 
 """
-        
+                            else:
+                                print(f"Skipped function '{function_name}': already processed from {related_file}")
+                        else:
+                            print(f"Skipped function '{function_name}': not defined in {related_file}")
 
-                related_context += f"""
+                    related_context += f"""
 
             RELATED FILE:
             {related_file}
@@ -331,53 +468,53 @@ CODE:
         {related_content[:1500]}
 
             """
-        for imp in ts_imports[:5]:
-            print("IMPORT:", imp)
-            related_file = resolve_ts_import_path(
-                filename,
-                imp
-            )
-            print("RESOLVED FILE:", related_file)
-            if not related_file:
-                continue
+        else:
+            ts_imports = extract_ts_imports(content)
+            print("\nTS IMPORTS FOUND:")
+            print(ts_imports)
 
-            related_content = get_file_content(
-                owner,
-                repo,
-                related_file,
-                token
-            )
-            print("CONTENT LENGTH:", len(related_content))
-
-            if related_content:
-
-                related_functions = extract_functions(
-                    related_content
+            for imp in ts_imports[:5]:
+                print("IMPORT:", imp)
+                related_file = resolve_ts_import_path(
+                    filename,
+                    imp
                 )
+                print("RESOLVED FILE:", related_file)
+                if not related_file:
+                    continue
 
-                related_classes = extract_classes(
-                    related_content
+                related_content = get_file_content(
+                    owner,
+                    repo,
+                    related_file,
+                    token
                 )
+                print("CONTENT LENGTH:", len(related_content))
 
-                for function_name in calls:
-
-                    found_definition = find_function_definition(
-                        related_content,
-                        function_name
+                if related_content:
+                    related_functions = extract_functions(
+                        related_content
                     )
 
-                    if (
-                        found_definition
-                        and (related_file, function_name) not in found_called_functions
-                    ):
+                    related_classes = extract_classes(
+                        related_content
+                    )
 
-                        print("FUNCTION FOUND:", function_name)
-
-                        found_called_functions.add(
-                            (related_file, function_name)
+                    for function_name in calls:
+                        found_definition = find_function_definition(
+                            related_content,
+                            function_name
                         )
 
-                        called_function_context += f"""
+                        if (
+                            found_definition
+                            and (related_file, function_name) not in found_called_functions
+                        ):
+                            print("FUNCTION FOUND:", function_name)
+                            found_called_functions.add(
+                                (related_file, function_name)
+                            )
+                            called_function_context += f"""
 
 FUNCTION FOUND:
 {function_name}
@@ -387,7 +524,7 @@ CODE:
 
 """
 
-                related_context += f"""
+                    related_context += f"""
 
 RELATED FILE:
 {related_file}
