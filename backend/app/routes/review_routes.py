@@ -14,6 +14,7 @@ from app.services.github_service import (
 )
 
 from app.graphs.review_graph import review_graph
+from loguru import logger
 
 router = APIRouter()
 

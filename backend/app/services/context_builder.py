@@ -483,13 +483,17 @@ CODE:
                 if not related_file:
                     continue
 
-                related_content = get_file_content(
-                    owner,
-                    repo,
-                    related_file,
-                    token
-                )
-                print("CONTENT LENGTH:", len(related_content))
+                related_content = file_content_cache.get(related_file)
+                if not related_content:
+                    related_content = get_file_content(
+                        owner,
+                        repo,
+                        related_file,
+                        token
+                    )
+                    if related_content:
+                        file_content_cache[related_file] = related_content
+                print("CONTENT LENGTH:", len(related_content) if related_content else 0)
 
                 if related_content:
                     related_functions = extract_functions(
@@ -576,4 +580,4 @@ FULL FILE:
 
 """
 
-    return context
+    return context, file_content_cache

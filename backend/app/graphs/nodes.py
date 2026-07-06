@@ -1,5 +1,6 @@
 import requests
 import re
+# pyrefly: ignore [missing-import]
 from loguru import logger
 from app.graphs.state import ReviewState
 from app.services.context_builder import build_pr_context
@@ -71,7 +72,7 @@ def build_context_node(state: ReviewState) -> dict:
         if not github_token:
             raise Exception(f"GitHub access token is missing for user {user.username}")
 
-        context = build_pr_context(
+        context, file_content_cache = build_pr_context(
             state["owner"],
             state["repo"],
             state["pull_number"],
@@ -94,24 +95,32 @@ def security_analysis_node(state: ReviewState) -> dict:
     if not context:
         raise Exception("PR context is missing in security_analysis_node")
 
-    prompt = f"""You are an expert Staff Software Engineer and Security Reviewer.
-Analyze the following pull request context ONLY for security issues (vulnerabilities, authentication/authorization issues, token handling, database risks, command injection, dependency risks, etc.).
+    prompt = f"""
+You are a Senior Application Security Engineer reviewing a GitHub Pull Request.
 
-For every security issue found, provide:
-FILE: <file name>
-RISK: LOW | MEDIUM | HIGH
-REASON: <why this is risky>
-SUGGESTED_FIX: <how to fix>
+IMPORTANT:
+- Review ONLY the PR changes.
+- Do NOT summarize the repository.
+- Do NOT generate tutorials.
+- Do NOT explain documentation.
 
-If no security issues are found, state "No security issues identified."
+If no security issues exist, return:
 
-CONTEXT:
+SECURITY_FINDINGS:
+No security vulnerabilities detected.
+
+SEVERITY:
+LOW
+
+REASONING:
+The PR does not introduce security-sensitive code.
+
+RECOMMENDED_FIXES:
+None.
+
+PR CONTEXT:
 {context}
 """
-    security_response = query_ollama(prompt)
-    logger.info("Finished security_analysis_node")
-    return {"security": security_response}
-
 
 def bug_analysis_node(state: ReviewState) -> dict:
     logger.info("Starting bug_analysis_node...")

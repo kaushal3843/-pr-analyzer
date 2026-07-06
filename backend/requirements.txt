@@ -20,11 +20,6 @@ python-multipart
 
 email-validator
 
-ollama
-
-sentence-transformers
-
-pgvector
 
 numpy
 
